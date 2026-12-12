@@ -1,4 +1,7 @@
 {
   "version": 2,
-  "cleanUrls": true
+  "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "http://130.210.17.190:8000/api/:path*" }
+  ]
 }
