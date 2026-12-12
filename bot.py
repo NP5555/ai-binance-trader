@@ -239,6 +239,17 @@ def main() -> int:
         cycle_started = time.time()
         try:
             state = load_state()
+            if state.get("paused"):
+                log("Bot paused (dashboard control). Skipping cycle.")
+                # still sleep below
+                consecutive_errors = 0
+                elapsed = time.time() - cycle_started
+                sleep_for = max(1, cfg.interval_seconds - int(elapsed))
+                for _ in range(sleep_for):
+                    if not running:
+                        break
+                    time.sleep(1)
+                continue
             price = client.ticker_price(cfg.symbol)
             quote_bal = fetch_quote_balance(client, cfg.quote_asset)
             pending = get_pending_proposal(state)

@@ -147,6 +147,7 @@ def get_status(include_live=False):
             "last_buy_price": state.get("last_buy_price"),
             "last_buy_at": state.get("last_buy_at"),
             "position": state.get("position"),
+            "paused": bool(state.get("paused", False)),
         },
         "summary": summary,
         "recent_trades": recent,
@@ -418,6 +419,50 @@ def _update_proposal(action: str, proposal_id: str = ""):
     return {"ok": True, "proposal": p}
 
 
+def _set_paused(paused: bool):
+    state = load_state()
+    state["paused"] = bool(paused)
+    state["paused_updated_at_utc"] = _now()
+    save_state(state)
+    return {"ok": True, "paused": state["paused"]}
+
+
+def _create_manual_proposal():
+    from binance_client import BinanceClient
+    from scanner import scan_with_confirmation
+    from risk import check_risk
+    cfg = load_config()
+    state = load_state()
+    pending = state.get("pending_proposal")
+    if pending and isinstance(pending, dict) and pending.get("status") in {"PENDING", "APPROVED"}:
+        return {"ok": False, "error": "A proposal is already pending/approved"}
+    client = BinanceClient(cfg.api_key or "public", cfg.api_secret or "public", cfg.base_url)
+    confirm = cfg.confirm_interval if cfg.use_confirmation else None
+    result = scan_with_confirmation(client, cfg.symbol, cfg.signal_interval, confirm)
+    price = float(result.price)
+    now = datetime.now(timezone.utc)
+    exp = now.timestamp() + (cfg.proposal_expires_minutes * 60)
+    position = state.get("position")
+    if position and position.get("symbol") == cfg.symbol:
+        # propose sell if signal says sell or manual request; use exit-style proposal
+        reason = f"Manual proposal from dashboard | signal={result.signal} score={result.score} rsi={result.rsi_14} trend={result.trend}"
+        qty = float(position.get("qty", 0))
+        prop = {"id": f"PROP-{int(now.timestamp())}-SELL", "created_at_utc": _now(), "expires_at_utc": datetime.fromtimestamp(exp,tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'), "status":"PENDING","side":"SELL","symbol":cfg.symbol,"price":price,"quote_amount_usdt":qty*price,"qty":qty,"reason":reason,"stop_loss_pct":cfg.stop_loss_pct,"take_profit_pct":cfg.take_profit_pct,"trailing_stop_pct":cfg.trailing_stop_pct}
+    else:
+        # buy proposal only if signal says BUY and risk ok
+        if result.signal != "BUY":
+            return {"ok": False, "error": f"No BUY signal now (signal={result.signal}, score={result.score}, rsi={result.rsi_14}). Proposal not created."}
+        # risk check (best-effort, balance unknown on dashboard; use 0? better fetch public and skip balance check by passing large balance not possible)
+        # For manual propose we still require signal; balance/risk will be rechecked by bot on execution.
+        reason = f"Manual proposal from dashboard | signal={result.signal} score={result.score} rsi={result.rsi_14} trend={result.trend}"
+        if result.reasons:
+            reason += " | " + result.reasons[-1]
+        prop = {"id": f"PROP-{int(now.timestamp())}-BUY", "created_at_utc": _now(), "expires_at_utc": datetime.fromtimestamp(exp,tz=timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'), "status":"PENDING","side":"BUY","symbol":cfg.symbol,"price":price,"quote_amount_usdt":cfg.buy_amount_usdt,"qty":(cfg.buy_amount_usdt/price if price>0 else 0),"reason":reason,"stop_loss_pct":cfg.stop_loss_pct,"take_profit_pct":cfg.take_profit_pct,"trailing_stop_pct":cfg.trailing_stop_pct}
+    state["pending_proposal"] = prop
+    save_state(state)
+    return {"ok": True, "proposal": prop}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _cors(self):
         # Allow Vercel/frontend origin to call VPS backend API.
@@ -477,6 +522,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200 if result.get("ok") else 400, json.dumps(result).encode("utf-8"))
         if path == "/api/proposal/reject":
             result = _update_proposal("reject", proposal_id=str(body.get("id","")))
+            return self._send(200 if result.get("ok") else 400, json.dumps(result).encode("utf-8"))
+        if path == "/api/bot/pause":
+            result = _set_paused(True)
+            return self._send(200, json.dumps(result).encode("utf-8"))
+        if path == "/api/bot/resume":
+            result = _set_paused(False)
+            return self._send(200, json.dumps(result).encode("utf-8"))
+        if path == "/api/proposal/create":
+            try:
+                result = _create_manual_proposal()
+            except Exception as e:
+                result = {"ok": False, "error": str(e)}
             return self._send(200 if result.get("ok") else 400, json.dumps(result).encode("utf-8"))
         return self._send(404, b'{"ok":false,"error":"not found"}')
 

@@ -184,11 +184,14 @@
         <div class="live-wrap">
           <span class="live-badge"><span class="dot"></span>LIVE CONNECTION</span>
           <span id="modeBadge" class="mode-pill dry">DRY RUN</span>
+          <span id="pausedBadge" class="pill neutral" style="display:none">PAUSED</span>
           <span class="scan-indicator" id="scanIndicator"><span class="scan-bar"></span>Scanning market...</span>
         </div>
         <div class="statusline" id="lastUpdated" style="margin-top:8px">Connecting to bot API...</div>
       </div>
       <div class="actions">
+        <button class="btn secondary" id="pauseBtn" onclick="togglePause()">Pause Bot</button>
+        <button class="btn secondary" id="proposeBtn" onclick="createProposal()">Propose Now</button>
         <button class="btn secondary" id="scanBtn" onclick="loadStatus(true)">Refresh + Scan</button>
         <button class="btn" onclick="loadStatus(false)">Refresh</button>
       </div>
@@ -336,6 +339,31 @@ function setRsi(rsi){
 }
 
 let currentProposalId = null;
+let botPaused = false;
+
+async function togglePause(){
+  const btn = $('pauseBtn');
+  btn.disabled = true;
+  try{
+    const res = await fetch('/api/bot/' + (botPaused ? 'resume' : 'pause'), {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const data = await res.json();
+    if(!data.ok) alert(data.error || 'Failed');
+    await loadStatus(false);
+  } catch(e){ alert(e.message); }
+  finally { btn.disabled = false; }
+}
+
+async function createProposal(){
+  const btn = $('proposeBtn');
+  btn.disabled = true; btn.textContent = 'Checking...';
+  try{
+    const res = await fetch('/api/proposal/create', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const data = await res.json();
+    if(!data.ok){ alert(data.error || 'No proposal created'); }
+    await loadStatus(true);
+  } catch(e){ alert(e.message); }
+  finally { btn.disabled = false; btn.textContent = 'Propose Now'; }
+}
 
 function renderProposal(p){
   const card = $('proposalCard');
@@ -413,6 +441,9 @@ async function loadStatus(withScan=false){
     const data = await res.json();
     const cfg=data.config||{}, st=data.state||{}, sum=data.summary||{}, pos=st.position;
     renderProposal(data.pending_proposal);
+    botPaused = !!(st.paused);
+    $('pausedBadge').style.display = botPaused ? '' : 'none';
+    $('pauseBtn').textContent = botPaused ? 'Resume Bot' : 'Pause Bot';
 
     const mode = $('modeBadge');
     mode.className = 'mode-pill ' + (cfg.dry_run ? 'dry' : 'live');
