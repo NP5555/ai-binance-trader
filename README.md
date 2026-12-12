@@ -1,187 +1,274 @@
-# AI Binance Trader Bot (Spot DCA) — Safe Starter
+<div align="center">
 
-A small **Binance Spot** trading bot (Python) that can trade on your behalf **only when you explicitly enable it**.
+# ⚡ AI Binance Trader Bot
 
-It is built with safety defaults:
-- **Spot only** (no futures, no margin, no leverage)
-- **DRY_RUN=true by default** (no real orders)
-- **No withdrawal capability** (the bot never calls withdrawal APIs; keep withdrawals disabled on your Binance API key too)
-- Risk checks before every buy (max order, daily spend cap, reserve balance)
-- Trade journal (`trade_journal.csv`) and local state (`state.json`)
+### Smart Spot Trading Bot + Live Dashboard — with Human Approval Mode
 
-> **Important:** This bot is a technical tool, not financial advice and not a profit guarantee. Crypto trading can lose money. Start with read-only + dry-run/testnet.
+**Scan. Propose. You approve. Bot executes.**
 
-## 1) Setup
+[![Live Dashboard](https://img.shields.io/badge/Live-Dashboard-F0B90B?style=for-the-badge&logo=vercel&logoColor=black)](https://binance-trader-np.vercel.app/)
+[![Binance Spot](https://img.shields.io/badge/Binance-Spot_Only-F0B90B?style=for-the-badge&logo=binance&logoColor=black)](https://www.binance.com/)
+[![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![License](https://img.shields.io/badge/Safety-DRY__RUN_First-2BD97C?style=for-the-badge)](#-safety-first)
 
-### Prerequisites
-- Python 3.10+ (`python3 --version`)
-- A Binance account
-- A Binance API key (start with **Enable Reading** only)
+<br/>
 
-### Create your config
+<img src="docs/screenshots/dashboard-hero.png" alt="AI Binance Bot Dashboard" width="100%" />
+
+<br/>
+
+*A live, approval-first Binance Spot trading bot with a real-time dashboard, risk controls, and strategy signals.*
+
+</div>
+
+---
+
+## ✨ Why this bot
+
+Most trading bots fail users by being too aggressive, too opaque, or too risky.  
+This one is built around a safer workflow:
+
+> **Market Scan → Strategy Signal → Risk Check → Trade Proposal → You Approve/Reject → Bot Executes**
+
+No blind auto-trading. No withdrawals. No leverage. No fake profit promises.
+
+---
+
+## 🖥️ Live Dashboard
+
+The dashboard gives you a clean real-time control center:
+
+- 📡 **Live market scan** (Binance Spot public data)
+- 🧠 **Signal + reasons** (RSI / EMA / trend / confirmation)
+- ✅ **Approve / Reject** trade proposals
+- ⏸️ **Pause / Resume** bot
+- 📊 **PnL, win rate, position, journal** at a glance
+- 🔔 **Stunning toast notifications** for actions/errors
+- 🔒 **No API secrets shown**
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-full.png" alt="Dashboard full view" width="100%" />
+</p>
+
+---
+
+## 🧠 Core Features
+
+| Feature | What it does |
+|---|---|
+| **Approval Mode** | Bot proposes trades; you approve/reject from dashboard |
+| **Spot-Only** | Binance Spot only (no futures/margin/leverage) |
+| **DRY_RUN First** | Simulate before using real money |
+| **Strategy Signals** | RSI + EMA + trend + multi-timeframe confirmation |
+| **Risk Controls** | Max order, daily spend cap, reserve, SL/TP/trailing stop |
+| **Live Dashboard** | Real-time status, signal, position, trade journal |
+| **Manual Controls** | Pause/Resume bot, Propose Now, Refresh + Scan |
+| **Backtest + Scanner** | Test strategy on historical candles before live use |
+| **Vercel + VPS Ready** | Frontend on Vercel, bot/API on Oracle VPS |
+
+---
+
+## 🔒 Safety First
+
+This project is designed to be **beginner-safer**:
+
+- ✅ `DRY_RUN=true` by default
+- ✅ **Spot only** (no futures, no margin, no leverage)
+- ✅ **Withdrawals OFF** (recommended on Binance API key)
+- ✅ **Approval Mode ON** by default
+- ✅ Daily spend / order limits / reserve balance
+- ✅ Stop-loss, take-profit, trailing stop
+- ✅ Trade journal + state tracking
+
+> ⚠️ **No profit guarantees.** Trading can result in partial or total loss. Use only money you can afford to lose.
+
+---
+
+## 🏗️ Architecture
+
+```text
+┌──────────────────────────┐        HTTPS         ┌──────────────────────────────┐
+│   Vercel Frontend        │  ─────────────────▶  │  Oracle VPS (Backend/Bot)    │
+│   dashboard UI           │  /api proxy           │  dashboard.py  (API/UI API)  │
+│   (frontend/)            │  ◀─────────────────  │  bot.py        (trader loop) │
+└──────────────────────────┘                       │  state.json + trade_journal  │
+                                                   └──────────────┬───────────────┘
+                                                                  │
+                                                                  ▼
+                                                    Binance Spot API (public + private)
+```
+
+---
+
+## 🚀 Quick Start (Local)
+
+### 1) Clone
 ```bash
-cd /home/naeem/ai-binance-trader
+git clone https://github.com/NP5555/ai-binance-trader.git
+cd ai-binance-trader
+```
+
+### 2) Configure
+```bash
 cp .env.example .env
 ```
+Add your Binance keys (or leave empty for public scan/dashboard testing):
 
-Edit `.env` and set:
-- `BINANCE_API_KEY=...`
-- `BINANCE_API_SECRET=...`
+```env
+BINANCE_API_KEY=
+BINANCE_API_SECRET=
+DRY_RUN=true
+APPROVAL_MODE=true
+BUY_AMOUNT_USDT=10
+MAX_DAILY_SPEND_USDT=10
+```
 
-Keep `DRY_RUN=true` until you have tested everything.
-
-## 2) Binance API key settings (recommended)
-
-In Binance API Management:
-- **Enable Reading:** ON
-- **Spot & Margin Trading:** OFF (for first test). Enable only later for a small live pilot.
-- **Futures:** OFF
-- **Withdrawals:** OFF (never enable)
-- **IP Restriction:** trusted IPs only (recommended)
-
-## 3) Check connection (read-only, no orders)
-
+### 3) Run checks
 ```bash
-cd /home/naeem/ai-binance-trader
 python3 check_connection.py
+python3 scanner.py --symbol BTCUSDT --interval 1h --confirm-interval 15m
+python3 backtest.py --symbol BTCUSDT --interval 1h --days 30 --strategy signal
 ```
 
-This confirms the bot can read your balance and price data.
-
-## 4) Run in DRY-RUN mode (safe simulation)
-
+### 4) Start dashboard
 ```bash
-cd /home/naeem/ai-binance-trader
-python3 bot.py
-```
-
-What happens in DRY_RUN:
-- Fetches real market price and your real balance (read-only)
-- Evaluates the DCA strategy + risk limits
-- **Simulates** buys (no real order)
-- Writes decisions to `trade_journal.csv`
-
-Stop with `Ctrl+C`.
-
-## 5) Strategy (Simple DCA / accumulate)
-
-The starter strategy is intentionally simple:
-- Buys a fixed amount (`BUY_AMOUNT_USDT`) of `SYMBOL` (default `BTCUSDT`)
-- Every `INTERVAL_SECONDS`
-- Optional dip rule: only buy if price dropped `DROP_PCT_TO_BUY`% from last buy price (`0` = buy every interval)
-
-Risk controls applied before every buy:
-- `MAX_ORDER_USDT` hard cap per order
-- `MAX_DAILY_SPEND_USDT` daily cap (UTC day)
-- `MIN_USDT_RESERVE` keeps some USDT untouched
-- Bot stops after `MAX_CONSECUTIVE_ERRORS`
-
-## 6) Testnet (optional, for order testing)
-
-Binance Spot testnet is useful for testing order flow without real money.
-- Set `USE_TESTNET=true` in `.env`
-- Use testnet API keys/base URL as per Binance Spot Testnet docs
-- Then run `python3 bot.py`
-
-Note: Testnet balances/data are separate from real Binance.
-
-## 7) Going live (only after testing)
-
-Only do this after DRY_RUN/testnet checks pass and you accept the risk:
-
-1. In Binance API Management, create/use a key with **Spot trading enabled** (still no withdrawals), IP-restricted.
-2. In `.env`:
-   - `DRY_RUN=false`
-   - `USE_TESTNET=false`
-   - Keep amounts small (`BUY_AMOUNT_USDT`, `MAX_DAILY_SPEND_USDT`, `MAX_ORDER_USDT`)
-3. Run:
-```bash
-python3 bot.py
-```
-The bot shows a 10-second warning before live mode.
-
-## Files
-
-- `bot.py` - main loop
-- `check_connection.py` - read-only connection test (no orders)
-- `config.py` - env config + validation
-- `binance_client.py` - minimal signed Binance Spot API client
-- `strategy_dca.py` - simple DCA decision logic
-- `risk.py` - risk checks + daily spend state
-- `trade_journal.csv` - created at runtime (actions/log)
-- `state.json` - created at runtime (last buy / daily spend)
-
-## Safety checklist (before real money)
-- [ ] `DRY_RUN` tested
-- [ ] Read-only connection check passed
-- [ ] Withdrawals permission OFF
-- [ ] IP restriction enabled
-- [ ] Spot-only, no leverage
-- [ ] Small limits configured
-- [ ] You understand you can lose money
-- [ ] You can stop the bot (Ctrl+C) and disable the API key on Binance
-
-## Disclaimer
-This software is provided for educational/technical use. It is not investment advice. No guarantee of profit. Use at your own risk.
-
-## 8) Integrated skill packs (added)
-
-This project includes the skill packs you requested:
-- `skills/day-trader-skill/` (from https://github.com/jakeschincariol/day-trader-skill) — US-stock oriented analysis/discipline skills
-- `skills/crypto-day-trader-skill/` (from https://github.com/AtiqMunawwar/crypto-day-trader-skill) — Binance USDT-M futures-oriented crypto skills (use as analysis/planning; **not Spot execution**)
-
-See `SKILL_INTEGRATION.md` for safe usage.
-
-### Risk-check a skill/agent trade proposal (no order placed)
-```bash
-python3 propose_trade.py --symbol BTCUSDT --side BUY --amount-usdt 10 --reason "skill signal"
-```
-This checks the proposal against your live balance and risk limits and prints APPROVED/BLOCKED. It does **not** place an order.
-
-## 9) Binance Spot scanner (new)
-
-Scan public Binance Spot market data (no API key needed for public price/klines) and get a conservative BUY/WAIT proposal:
-
-```bash
-cd /home/naeem/ai-binance-trader
-python3 scanner.py --symbol BTCUSDT --interval 1h
-```
-
-JSON output:
-```bash
-python3 scanner.py --symbol ETHUSDT --interval 15m --json
-```
-
-If the scanner outputs `BUY`, validate it with the risk gateway before any execution:
-```bash
-python3 propose_trade.py --symbol BTCUSDT --side BUY --amount-usdt 10 --reason "scanner 1h signal"
-```
-
-Then run the bot in `DRY_RUN=true` mode. The scanner is informational only (no profit guarantee).
-
-## Context file
-Read `BOT_CONTEXT.md` before running/changing the bot (full project context, safety rules, commands, and limitations).
-
-## 10) Local dashboard (localhost)
-
-Run the dashboard:
-```bash
-cd /home/naeem/ai-binance-trader
 python3 dashboard.py
 ```
-Open: http://localhost:8000
+Open: `http://localhost:8000`
 
-What it shows:
-- DRY_RUN/LIVE mode, symbol, strategy
-- Realized PnL, win rate, wins/losses, sell trades
-- Open position (entry/qty/peak/SL/TP/trail)
-- Live scan (price, RSI/EMA, BUY/WAIT signal) via "Refresh + Scan"
-- Recent journal events from `trade_journal.csv`
+### 5) Start bot (DRY_RUN)
+```bash
+python3 bot.py
+```
 
-Notes:
-- Uses stdlib Python (no extra dependencies) so it runs immediately.
-- Reads local `state.json` and `trade_journal.csv`; does not expose API secrets.
-- For Oracle Free VPS deployment, run bot + dashboard on the VPS and set:
-  - `DASHBOARD_HOST=0.0.0.0`
-  - `DASHBOARD_PORT=8000` (or your chosen port)
-  Then open `http://<vps-ip>:8000` (add firewall/security group rule).
+---
+
+## 📡 API Endpoints
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/health` | GET | Health check |
+| `/api/status` | GET | Bot config/state/summary/journal |
+| `/api/status?scan=1` | GET | Status + live market scan |
+| `/api/proposal/approve` | POST | Approve pending proposal |
+| `/api/proposal/reject` | POST | Reject pending proposal |
+| `/api/proposal/create` | POST | Manual scan + create proposal (if rules pass) |
+| `/api/bot/pause` | POST | Pause bot cycles |
+| `/api/bot/resume` | POST | Resume bot cycles |
+
+---
+
+## ⚙️ Strategy Modes
+
+### `signal` (recommended)
+Uses market structure + indicators to propose trades:
+- RSI (momentum)
+- EMA 20/50 (trend)
+- Multi-timeframe confirmation (e.g. 1h + 15m)
+- Risk checks before proposal/execution
+
+### `dca`
+Simple interval-based buys (with optional dip condition) — useful for testing.
+
+---
+
+## 🛡️ Risk Controls
+
+```env
+BUY_AMOUNT_USDT=10
+MAX_ORDER_USDT=10
+MAX_DAILY_SPEND_USDT=10
+MIN_USDT_RESERVE=0
+
+STOP_LOSS_PCT=1.5
+TAKE_PROFIT_PCT=3.0
+TRAILING_STOP_PCT=1.0
+MAX_DAILY_LOSS_USDT=5
+MAX_CONSECUTIVE_LOSSES=3
+```
+
+The bot also uses:
+- cooldowns
+- position checks
+- approval gate (default ON)
+- slippage/fee-aware backtest settings
+
+---
+
+## 🌐 Deploy (Vercel + Oracle VPS)
+
+### Frontend (Vercel)
+- Import GitHub repo
+- Set **Root Directory** to `frontend`
+- Deploy
+
+### Backend/Bot (Oracle VPS)
+- Copy project to a **new folder** (do not mix with other bots)
+- Create `.env` on VPS
+- Run `dashboard.py` as a service
+- Run `bot.py` as a service (after keys/checks)
+
+See: [`DEPLOY.md`](./DEPLOY.md)
+
+---
+
+## 📁 Project Structure
+
+```text
+ai-binance-trader/
+├── bot.py                  # Main trading loop (approval-aware)
+├── dashboard.py            # Dashboard + API server
+├── scanner.py              # Live signal scanner
+├── backtest.py             # Historical backtest
+├── config.py               # Env/config loader
+├── risk.py                 # Risk + state management
+├── binance_client.py       # Binance API client
+├── frontend/               # Vercel frontend
+│   ├── index.html
+│   ├── favicon.svg
+│   └── vercel.json
+├── docs/
+│   ├── trading_playbook.md
+│   └── screenshots/
+├── skills/                 # Trading skill references
+└── DEPLOY.md
+```
+
+---
+
+## 🧩 Skills Included
+
+This repo includes trading skill references to guide safe usage and strategy:
+- `skills/core-trader-skills`
+- `skills/professional-trader-skills`
+- `skills/day-trader-skill`
+- `skills/crypto-day-trader-skill`
+
+Also available as a separate publishable skill package:
+**`BINANCE-trader-skill`** (SKILL.md + references + safety workflow)
+
+---
+
+## ✅ Recommended First-Week Plan ($10 test)
+
+1. Add Binance API keys (Spot read/trade as needed, **Withdrawals OFF**)
+2. Keep `DRY_RUN=true` and run for observation
+3. Use **Approval Mode** (default ON)
+4. Review proposals, signals, and journal
+5. Only then consider a tiny live test ($10) if you accept the risk
+
+---
+
+## ⚠️ Disclaimer
+
+This project is for **educational and experimental purposes only**.  
+It is **not financial advice**. Crypto trading is risky and volatile.  
+No strategy, signal, bot, or AI can guarantee profits.
+
+---
+
+<div align="center">
+
+**Built with safety first. Trade small. Review everything.**
+
+</div>
