@@ -193,6 +193,31 @@
         <button class="btn" onclick="loadStatus(false)">Refresh</button>
       </div>
     </div>
+    <div id="proposalCard" class="card" style="margin-bottom:14px; display:none; border-color: rgba(240,185,11,.35); box-shadow:0 10px 30px rgba(240,185,11,.08), var(--shadow);">
+      <h2 class="panel-title">Trade Proposal <span class="line"></span></h2>
+      <div style="display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:flex-start">
+        <div style="flex:1;min-width:260px">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+            <span id="proposalSide" class="pill neutral">—</span>
+            <span id="proposalStatusPill" class="pill warn">PENDING</span>
+            <span id="proposalId" style="font-size:12px;color:var(--muted)">—</span>
+          </div>
+          <div class="state-grid">
+            <div class="kv"><div class="k">Symbol / Price</div><div class="v mono" id="proposalPrice">—</div></div>
+            <div class="kv"><div class="k">Amount / Qty</div><div class="v mono" id="proposalAmount">—</div></div>
+            <div class="kv"><div class="k">SL / TP / Trail</div><div class="v mono" id="proposalExits">—</div></div>
+            <div class="kv"><div class="k">Expires (UTC)</div><div class="v mono" id="proposalExpiry">—</div></div>
+          </div>
+          <div style="margin-top:10px" class="kv"><div class="k">Reason</div><div class="v" id="proposalReason" style="font-size:13px;color:#d8e3f0;font-weight:500;line-height:1.6">—</div></div>
+        </div>
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn" id="approveBtn" onclick="proposalAction('approve')">Approve</button>
+          <button class="btn secondary" id="rejectBtn" onclick="proposalAction('reject')">Reject</button>
+        </div>
+      </div>
+      <div id="proposalMsg" style="margin-top:10px;font-size:12px;color:var(--muted)"></div>
+    </div>
+
     <div class="grid">
       <div class="card kpi"><div class="label">Realized PnL</div><div class="value mono" id="pnl">—</div><div class="meta">From closed SELL trades</div></div>
       <div class="card kpi"><div class="label">Win Rate</div><div class="value mono" id="winrate">—</div><div class="meta" id="wlmeta">Wins / Losses</div></div>
@@ -310,6 +335,75 @@ function setRsi(rsi){
   else { meter.className='meter-fill'; $('rsiZone').textContent='Neutral'; $('rsiZone').style.color='#2BD97C'; }
 }
 
+let currentProposalId = null;
+
+function renderProposal(p){
+  const card = $('proposalCard');
+  if(!p || !['PENDING','APPROVED'].includes(p.status)){
+    // Show recently executed/rejected/expired proposal briefly? keep simple: hide when not actionable
+    if(p && ['REJECTED','EXPIRED','EXECUTED','CANCELLED'].includes(p.status)){
+      card.style.display='block';
+      $('proposalSide').className='pill neutral';
+      $('proposalSide').textContent=p.side || '—';
+      $('proposalStatusPill').className = 'pill ' + (p.status==='EXECUTED'?'ok':(p.status==='EXPIRED'?'warn':'neutral'));
+      $('proposalStatusPill').textContent=p.status;
+      $('proposalId').textContent=p.id || '—';
+      $('proposalPrice').textContent = (p.symbol||'—') + ' @ ' + fmt(p.price,4) + ' USDT';
+      $('proposalAmount').textContent = (p.quote_amount_usdt?Number(p.quote_amount_usdt).toFixed(2)+' USDT':'—') + (p.qty?' / qty '+fmt(p.qty,8):'');
+      $('proposalExits').textContent = `${p.stop_loss_pct??'—'}% / ${p.take_profit_pct??'—'}% / ${p.trailing_stop_pct??'—'}%`;
+      $('proposalExpiry').textContent = p.expires_at_utc || '—';
+      $('proposalReason').textContent = p.reason || '—';
+      $('approveBtn').style.display='none';
+      $('rejectBtn').style.display='none';
+      $('proposalMsg').textContent = p.note ? ('Note: ' + p.note) : (p.status==='EXECUTED' ? 'Executed at ' + (p.executed_at_utc||'') + ' price ' + fmt(p.execution_price,4) : 'No action needed.');
+      currentProposalId = null;
+      return;
+    }
+    card.style.display='none';
+    currentProposalId = null;
+    return;
+  }
+  currentProposalId = p.id;
+  card.style.display='block';
+  $('proposalSide').className = 'pill ' + (p.side==='BUY'?'ok':(p.side==='SELL'?'bad':'neutral'));
+  $('proposalSide').textContent = p.side || '—';
+  $('proposalStatusPill').className = 'pill ' + (p.status==='APPROVED'?'ok':'warn');
+  $('proposalStatusPill').textContent = p.status;
+  $('proposalId').textContent = p.id || '—';
+  $('proposalPrice').textContent = (p.symbol||'—') + ' @ ' + fmt(p.price,4) + ' USDT';
+  $('proposalAmount').textContent = (p.quote_amount_usdt?Number(p.quote_amount_usdt).toFixed(2)+' USDT':'—') + (p.qty?' / qty '+fmt(p.qty,8):'');
+  $('proposalExits').textContent = `${p.stop_loss_pct??'—'}% / ${p.take_profit_pct??'—'}% / ${p.trailing_stop_pct??'—'}%`;
+  $('proposalExpiry').textContent = p.expires_at_utc || '—';
+  $('proposalReason').textContent = p.reason || '—';
+  const pending = p.status === 'PENDING';
+  $('approveBtn').style.display = pending ? '' : 'none';
+  $('rejectBtn').style.display = pending ? '' : 'none';
+  $('proposalMsg').textContent = pending ? 'Bot is waiting for your decision. Approve to execute (bot re-checks risk before placing order).' : 'Approved — bot will execute on next cycle.';
+}
+
+async function proposalAction(action){
+  if(!currentProposalId) return;
+  const approveBtn = $('approveBtn');
+  const rejectBtn = $('rejectBtn');
+  approveBtn.disabled = true; rejectBtn.disabled = true;
+  $('proposalMsg').textContent = (action==='approve'?'Approving...':'Rejecting...');
+  try{
+    const res = await fetch('/api/proposal/' + action, {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({id: currentProposalId})
+    });
+    const data = await res.json();
+    if(!data.ok){ $('proposalMsg').textContent = 'Error: ' + (data.error || 'Unknown error'); }
+    else { $('proposalMsg').textContent = action==='approve' ? 'Approved. Bot will execute on next cycle.' : 'Rejected.'; }
+    await loadStatus(false);
+  } catch(e){
+    $('proposalMsg').textContent = 'Error: ' + e.message;
+  } finally {
+    approveBtn.disabled = false; rejectBtn.disabled = false;
+  }
+}
+
 async function loadStatus(withScan=false){
   const btn = $('scanBtn');
   const app = $('app');
@@ -318,6 +412,7 @@ async function loadStatus(withScan=false){
     const res = await fetch('/api/status' + (withScan ? '?scan=1' : ''), {cache:'no-store'});
     const data = await res.json();
     const cfg=data.config||{}, st=data.state||{}, sum=data.summary||{}, pos=st.position;
+    renderProposal(data.pending_proposal);
 
     const mode = $('modeBadge');
     mode.className = 'mode-pill ' + (cfg.dry_run ? 'dry' : 'live');
@@ -335,7 +430,7 @@ async function loadStatus(withScan=false){
     setText('spent', Number(st.spent_today_usdt||0).toFixed(2) + ' USDT');
     setText('reserve', `Reserve: ${Number(cfg.min_usdt_reserve||0).toFixed(2)} / Max daily: ${Number(cfg.max_daily_spend_usdt||0).toFixed(2)}`);
     setText('symbol', (cfg.symbol||'—'));
-    setText('cfgmeta', `${cfg.strategy_mode||'—'} • ${cfg.signal_interval||'—'}${cfg.use_confirmation?(' + '+(cfg.confirm_interval||'')):''} • SL ${cfg.stop_loss_pct}% / TP ${cfg.take_profit_pct}% / Trail ${cfg.trailing_stop_pct}%`);
+    setText('cfgmeta', `${cfg.strategy_mode||'—'} • ${cfg.signal_interval||'—'}${cfg.use_confirmation?(' + '+(cfg.confirm_interval||'')):''} • SL ${cfg.stop_loss_pct}% / TP ${cfg.take_profit_pct}% / Trail ${cfg.trailing_stop_pct}% • Approval ${cfg.approval_mode?'ON':'OFF'}`);
 
     $('posState').innerHTML = pos ? '<span class="pill warn">OPEN</span>' : '<span class="pill neutral">FLAT</span>';
     setText('entry', pos ? fmt(pos.entry_price,4) : '—');

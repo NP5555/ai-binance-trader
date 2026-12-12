@@ -58,6 +58,57 @@ def journal(row: dict) -> None:
         writer.writerow({k: row.get(k, "") for k in JOURNAL_FIELDS})
 
 
+def _iso_utc(ts=None):
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts is not None else datetime.now(timezone.utc)
+    return dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _parse_utc(s: str):
+    try:
+        return datetime.strptime(s, "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
+def make_proposal(cfg, side: str, price: float, reason: str, qty: float = 0.0, quote_amount_usdt: float = 0.0) -> dict:
+    now = datetime.now(timezone.utc)
+    exp = now.timestamp() + (cfg.proposal_expires_minutes * 60)
+    return {
+        "id": f"PROP-{int(now.timestamp())}-{side}",
+        "created_at_utc": _iso_utc(now.timestamp()),
+        "expires_at_utc": _iso_utc(exp),
+        "status": "PENDING",
+        "side": side,
+        "symbol": cfg.symbol,
+        "price": price,
+        "quote_amount_usdt": float(quote_amount_usdt),
+        "qty": float(qty),
+        "reason": reason,
+        "stop_loss_pct": cfg.stop_loss_pct,
+        "take_profit_pct": cfg.take_profit_pct,
+        "trailing_stop_pct": cfg.trailing_stop_pct,
+    }
+
+
+def proposal_is_expired(proposal: dict) -> bool:
+    exp = _parse_utc(proposal.get("expires_at_utc", ""))
+    return bool(exp and datetime.now(timezone.utc) >= exp)
+
+
+def get_pending_proposal(state: dict):
+    p = state.get("pending_proposal")
+    if not p or not isinstance(p, dict):
+        return None
+    if p.get("status") in {"PENDING", "APPROVED"}:
+        return p
+    return None
+
+
+def set_pending_proposal(state: dict, proposal: dict | None) -> dict:
+    state["pending_proposal"] = proposal
+    return state
+
+
 def print_banner(cfg) -> None:
     mode = "DRY-RUN (NO REAL ORDERS)" if cfg.dry_run else "LIVE TRADING (REAL ORDERS)"
     env = "TESTNET" if cfg.use_testnet else "PRODUCTION"
@@ -76,6 +127,7 @@ def print_banner(cfg) -> None:
         print(f"Signal:    {cfg.signal_interval} with confirmation={cfg.confirm_interval if cfg.use_confirmation else 'off'}")
     print(f"Exits:     SL={cfg.stop_loss_pct}% TP={cfg.take_profit_pct}% TRAIL={cfg.trailing_stop_pct}%")
     print(f"Limits:    max_order={cfg.max_order_usdt} {cfg.quote_asset}, max_daily={cfg.max_daily_spend_usdt} {cfg.quote_asset}, reserve={cfg.min_usdt_reserve} {cfg.quote_asset}")
+    print(f"Approval:  {'ON (dashboard approval required)' if cfg.approval_mode else 'OFF (auto-executes when rules pass)'} | expires={cfg.proposal_expires_minutes}m")
     print("Safety:    Spot-only | No withdrawals | Risk checks before every order")
     print("=" * 72)
     if not cfg.dry_run:
@@ -189,11 +241,91 @@ def main() -> int:
             state = load_state()
             price = client.ticker_price(cfg.symbol)
             quote_bal = fetch_quote_balance(client, cfg.quote_asset)
+            pending = get_pending_proposal(state)
+
+            # Handle expired / approved proposals first
+            if pending and pending.get("status") == "PENDING" and proposal_is_expired(pending):
+                pending["status"] = "EXPIRED"
+                state["pending_proposal"] = pending
+                save_state(state)
+                journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "PROPOSAL_EXPIRED", "quote_amount_usdt": pending.get("quote_amount_usdt", 0), "quantity_base": pending.get("qty", 0), "order_id": pending.get("id",""), "status": "EXPIRED", "reason": pending.get("reason","")})
+                log(f"Proposal expired: {pending.get('id')} {pending.get('side')}")
+                pending = None
+
+            if pending and pending.get("status") == "APPROVED":
+                side = pending.get("side")
+                if side == "SELL":
+                    position = state.get("position")
+                    qty = float((position or {}).get("qty", 0))
+                    if not position or position.get("symbol") != cfg.symbol or qty <= 0:
+                        pending["status"] = "CANCELLED"
+                        pending["note"] = "No open position to sell"
+                        state["pending_proposal"] = pending
+                        save_state(state)
+                        log("Approved SELL proposal cancelled: no open position.")
+                    else:
+                        entry = float(position.get("entry_price", 0))
+                        log(f"Executing APPROVED SELL proposal {pending.get('id')} qty={qty}")
+                        result = place_or_simulate_sell(client, cfg, qty, price)
+                        order_id = result.get("orderId", "")
+                        status = result.get("status", "")
+                        executed_qty = float(result.get("executedQty", qty) or qty)
+                        cum_quote = float(result.get("cummulativeQuoteQty", executed_qty * price) or (executed_qty * price))
+                        realized_pnl = cum_quote - (entry * executed_qty)
+                        state = clear_position(state, realized_pnl_usdt=realized_pnl)
+                        pending["status"] = "EXECUTED"
+                        pending["executed_at_utc"] = _now()
+                        pending["execution_price"] = price
+                        pending["order_id"] = order_id
+                        state["pending_proposal"] = pending
+                        save_state(state)
+                        journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "SELL_APPROVED", "quote_amount_usdt": f"{cum_quote:.2f}", "quantity_base": f"{executed_qty:.8f}", "order_id": order_id, "status": status, "reason": f"{pending.get('reason','')} | realized_pnl_usdt={realized_pnl:.4f}"})
+                        log(f"Approved SELL executed: id={order_id} status={status} pnl_usdt={realized_pnl:.4f}")
+                elif side == "BUY":
+                    # Re-check risk before executing approved buy
+                    if state.get("position"):
+                        pending["status"] = "CANCELLED"
+                        pending["note"] = "Position already open"
+                        state["pending_proposal"] = pending
+                        save_state(state)
+                        log("Approved BUY proposal cancelled: position already open.")
+                    else:
+                        risk = check_risk(
+                            buy_amount_usdt=cfg.buy_amount_usdt,
+                            max_order_usdt=cfg.max_order_usdt,
+                            max_daily_spend_usdt=cfg.max_daily_spend_usdt,
+                            min_usdt_reserve=cfg.min_usdt_reserve,
+                            quote_free_balance=quote_bal,
+                            spent_today_usdt=float(state.get("spent_today_usdt", 0.0)),
+                        )
+                        if not risk.ok:
+                            pending["status"] = "CANCELLED"
+                            pending["note"] = f"Risk blocked at execution: {risk.reason}"
+                            state["pending_proposal"] = pending
+                            save_state(state)
+                            journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "BUY_BLOCKED", "quote_amount_usdt": cfg.buy_amount_usdt, "quantity_base": 0, "order_id": pending.get('id',''), "status": "BLOCKED", "reason": risk.reason})
+                            log(f"Approved BUY blocked by risk: {risk.reason}")
+                        else:
+                            log(f"Executing APPROVED BUY proposal {pending.get('id')}")
+                            result = place_or_simulate_buy(client, cfg, price)
+                            order_id = result.get("orderId", "")
+                            status = result.get("status", "")
+                            executed_qty = float(result.get("executedQty", 0) or (cfg.buy_amount_usdt / price))
+                            cum_quote = float(result.get("cummulativeQuoteQty", cfg.buy_amount_usdt) or cfg.buy_amount_usdt)
+                            state = record_buy(state, symbol=cfg.symbol, amount_usdt=cum_quote, price=price, qty=executed_qty, stop_loss_pct=cfg.stop_loss_pct, take_profit_pct=cfg.take_profit_pct, trailing_stop_pct=cfg.trailing_stop_pct)
+                            pending["status"] = "EXECUTED"
+                            pending["executed_at_utc"] = _now()
+                            pending["execution_price"] = price
+                            pending["order_id"] = order_id
+                            state["pending_proposal"] = pending
+                            save_state(state)
+                            journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "BUY_APPROVED", "quote_amount_usdt": f"{cum_quote:.2f}", "quantity_base": f"{executed_qty:.8f}", "order_id": order_id, "status": status, "reason": pending.get("reason","")})
+                            log(f"Approved BUY executed: id={order_id} status={status}")
+                pending = get_pending_proposal(state)  # refresh
 
             # 1) EXIT MANAGEMENT (if position exists)
             position = state.get("position")
             if position and position.get("symbol") == cfg.symbol:
-                # update peak price
                 peak = float(position.get("peak_price", position.get("entry_price", price)))
                 if price > peak:
                     position["peak_price"] = price
@@ -205,132 +337,76 @@ def main() -> int:
                 if exit_decision.should_exit:
                     qty = float(position.get("qty", 0))
                     entry = float(position.get("entry_price", 0))
-                    log(f"EXIT trigger ({exit_decision.exit_type}). Selling qty={qty} {cfg.symbol}")
-                    result = place_or_simulate_sell(client, cfg, qty, price)
-                    order_id = result.get("orderId", "")
-                    status = result.get("status", "")
-                    executed_qty = float(result.get("executedQty", qty) or qty)
-                    cum_quote = float(result.get("cummulativeQuoteQty", executed_qty * price) or (executed_qty * price))
-                    realized_pnl = cum_quote - (entry * executed_qty)
-                    state = clear_position(state, realized_pnl_usdt=realized_pnl)
-                    save_state(state)
-                    journal({
-                        "timestamp_utc": _now(),
-                        "mode": "DRY_RUN" if cfg.dry_run else "LIVE",
-                        "symbol": cfg.symbol,
-                        "price": price,
-                        "action": f"SELL_{exit_decision.exit_type}",
-                        "quote_amount_usdt": f"{cum_quote:.2f}",
-                        "quantity_base": f"{executed_qty:.8f}",
-                        "order_id": order_id,
-                        "status": status,
-                        "reason": f"{exit_decision.reason} | realized_pnl_usdt={realized_pnl:.4f}",
-                    })
-                    log(f"Exit complete: id={order_id} status={status} pnl_usdt={realized_pnl:.4f}")
-                    # after exit, continue to next cycle (no immediate rebuy same loop)
+                    # If approval mode on, create sell proposal instead of auto-selling
+                    if cfg.approval_mode:
+                        pending = get_pending_proposal(state)
+                        if pending and pending.get("status") == "PENDING":
+                            log(f"Exit signal active but proposal already pending: {pending.get('id')}")
+                        else:
+                            prop = make_proposal(cfg, side="SELL", price=price, reason=exit_decision.reason, qty=qty, quote_amount_usdt=qty*price)
+                            state["pending_proposal"] = prop
+                            save_state(state)
+                            journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "PROPOSE_SELL", "quote_amount_usdt": f"{qty*price:.2f}", "quantity_base": f"{qty:.8f}", "order_id": prop["id"], "status": "PENDING_APPROVAL", "reason": exit_decision.reason})
+                            log(f"SELL proposal created (awaiting dashboard approval): {prop['id']}")
+                    else:
+                        log(f"EXIT trigger ({exit_decision.exit_type}). Selling qty={qty} {cfg.symbol}")
+                        result = place_or_simulate_sell(client, cfg, qty, price)
+                        order_id = result.get("orderId", "")
+                        status = result.get("status", "")
+                        executed_qty = float(result.get("executedQty", qty) or qty)
+                        cum_quote = float(result.get("cummulativeQuoteQty", executed_qty * price) or (executed_qty * price))
+                        realized_pnl = cum_quote - (entry * executed_qty)
+                        state = clear_position(state, realized_pnl_usdt=realized_pnl)
+                        save_state(state)
+                        journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": f"SELL_{exit_decision.exit_type}", "quote_amount_usdt": f"{cum_quote:.2f}", "quantity_base": f"{executed_qty:.8f}", "order_id": order_id, "status": status, "reason": f"{exit_decision.reason} | realized_pnl_usdt={realized_pnl:.4f}"})
+                        log(f"Exit complete: id={order_id} status={status} pnl_usdt={realized_pnl:.4f}")
                     consecutive_errors = 0
-                    # sleep below
                 else:
-                    # 2) ENTRY LOGIC only if no exit triggered
-                    # If we already have a position, do not buy more (simple single-position bot)
-                    journal({
-                        "timestamp_utc": _now(),
-                        "mode": "DRY_RUN" if cfg.dry_run else "LIVE",
-                        "symbol": cfg.symbol,
-                        "price": price,
-                        "action": "HOLD",
-                        "quote_amount_usdt": 0,
-                        "quantity_base": position.get("qty", 0),
-                        "order_id": "",
-                        "status": "HOLDING",
-                        "reason": exit_decision.reason,
-                    })
+                    journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "HOLD", "quote_amount_usdt": 0, "quantity_base": position.get("qty", 0), "order_id": "", "status": "HOLDING", "reason": exit_decision.reason})
                     consecutive_errors = 0
             else:
                 # No open position -> evaluate entry
-                if cfg.strategy_mode == "signal":
-                    should_buy, strat_reason = get_signal_decision(client, cfg)
-                else:
-                    strat = decide_dca(
-                        current_price=price,
-                        last_buy_price=state.get("last_buy_price"),
-                        drop_pct_to_buy=cfg.drop_pct_to_buy,
-                    )
-                    should_buy, strat_reason = strat.should_buy, strat.reason
-
-                log(f"Price={price} {cfg.symbol} | free_{cfg.quote_asset}={quote_bal:.4f} | spent_today={float(state.get('spent_today_usdt',0.0)):.2f} | strategy={cfg.strategy_mode} | {'BUY' if should_buy else 'WAIT'} | {strat_reason}")
-
-                if not should_buy:
-                    journal({
-                        "timestamp_utc": _now(),
-                        "mode": "DRY_RUN" if cfg.dry_run else "LIVE",
-                        "symbol": cfg.symbol,
-                        "price": price,
-                        "action": "SKIP",
-                        "quote_amount_usdt": 0,
-                        "quantity_base": 0,
-                        "order_id": "",
-                        "status": "SKIPPED",
-                        "reason": strat_reason,
-                    })
+                pending = get_pending_proposal(state)
+                if pending and pending.get("status") == "PENDING" and pending.get("side") == "BUY":
+                    log(f"BUY proposal pending dashboard approval: {pending.get('id')} expires={pending.get('expires_at_utc')}")
                     consecutive_errors = 0
                 else:
-                    risk = check_risk(
-                        buy_amount_usdt=cfg.buy_amount_usdt,
-                        max_order_usdt=cfg.max_order_usdt,
-                        max_daily_spend_usdt=cfg.max_daily_spend_usdt,
-                        min_usdt_reserve=cfg.min_usdt_reserve,
-                        quote_free_balance=quote_bal,
-                        spent_today_usdt=float(state.get("spent_today_usdt", 0.0)),
-                    )
-                    if not risk.ok:
-                        log(f"RISK BLOCK: {risk.reason}")
-                        journal({
-                            "timestamp_utc": _now(),
-                            "mode": "DRY_RUN" if cfg.dry_run else "LIVE",
-                            "symbol": cfg.symbol,
-                            "price": price,
-                            "action": "BLOCKED",
-                            "quote_amount_usdt": cfg.buy_amount_usdt,
-                            "quantity_base": 0,
-                            "order_id": "",
-                            "status": "BLOCKED",
-                            "reason": risk.reason,
-                        })
+                    if cfg.strategy_mode == "signal":
+                        should_buy, strat_reason = get_signal_decision(client, cfg)
+                    else:
+                        strat = decide_dca(current_price=price, last_buy_price=state.get("last_buy_price"), drop_pct_to_buy=cfg.drop_pct_to_buy)
+                        should_buy, strat_reason = strat.should_buy, strat.reason
+
+                    log(f"Price={price} {cfg.symbol} | free_{cfg.quote_asset}={quote_bal:.4f} | spent_today={float(state.get('spent_today_usdt',0.0)):.2f} | strategy={cfg.strategy_mode} | {'BUY' if should_buy else 'WAIT'} | {strat_reason}")
+
+                    if not should_buy:
+                        journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "SKIP", "quote_amount_usdt": 0, "quantity_base": 0, "order_id": "", "status": "SKIPPED", "reason": strat_reason})
                         consecutive_errors = 0
                     else:
-                        log(f"Risk OK. Placing {'SIMULATED' if cfg.dry_run else 'REAL'} market buy: {cfg.buy_amount_usdt} {cfg.quote_asset} of {cfg.symbol}")
-                        result = place_or_simulate_buy(client, cfg, price)
-                        order_id = result.get("orderId", "")
-                        status = result.get("status", "")
-                        executed_qty = float(result.get("executedQty", 0) or (cfg.buy_amount_usdt / price))
-                        cum_quote = float(result.get("cummulativeQuoteQty", cfg.buy_amount_usdt) or cfg.buy_amount_usdt)
-                        log(f"Order result: id={order_id} status={status} executedQty={executed_qty} quote={cum_quote}")
-
-                        state = record_buy(
-                            state,
-                            symbol=cfg.symbol,
-                            amount_usdt=cum_quote,
-                            price=price,
-                            qty=executed_qty,
-                            stop_loss_pct=cfg.stop_loss_pct,
-                            take_profit_pct=cfg.take_profit_pct,
-                            trailing_stop_pct=cfg.trailing_stop_pct,
-                        )
-                        save_state(state)
-                        journal({
-                            "timestamp_utc": _now(),
-                            "mode": "DRY_RUN" if cfg.dry_run else "LIVE",
-                            "symbol": cfg.symbol,
-                            "price": price,
-                            "action": "BUY",
-                            "quote_amount_usdt": f"{cum_quote:.2f}",
-                            "quantity_base": f"{executed_qty:.8f}",
-                            "order_id": order_id,
-                            "status": status,
-                            "reason": strat_reason,
-                        })
-                        consecutive_errors = 0
+                        risk = check_risk(buy_amount_usdt=cfg.buy_amount_usdt, max_order_usdt=cfg.max_order_usdt, max_daily_spend_usdt=cfg.max_daily_spend_usdt, min_usdt_reserve=cfg.min_usdt_reserve, quote_free_balance=quote_bal, spent_today_usdt=float(state.get("spent_today_usdt", 0.0)))
+                        if not risk.ok:
+                            log(f"RISK BLOCK: {risk.reason}")
+                            journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "BLOCKED", "quote_amount_usdt": cfg.buy_amount_usdt, "quantity_base": 0, "order_id": "", "status": "BLOCKED", "reason": risk.reason})
+                            consecutive_errors = 0
+                        elif cfg.approval_mode:
+                            prop = make_proposal(cfg, side="BUY", price=price, reason=strat_reason, qty=cfg.buy_amount_usdt/price if price>0 else 0, quote_amount_usdt=cfg.buy_amount_usdt)
+                            state["pending_proposal"] = prop
+                            save_state(state)
+                            journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "PROPOSE_BUY", "quote_amount_usdt": f"{cfg.buy_amount_usdt:.2f}", "quantity_base": f"{(cfg.buy_amount_usdt/price if price>0 else 0):.8f}", "order_id": prop["id"], "status": "PENDING_APPROVAL", "reason": strat_reason})
+                            log(f"BUY proposal created (awaiting dashboard approval): {prop['id']} | {strat_reason}")
+                            consecutive_errors = 0
+                        else:
+                            log(f"Risk OK. Placing {'SIMULATED' if cfg.dry_run else 'REAL'} market buy: {cfg.buy_amount_usdt} {cfg.quote_asset} of {cfg.symbol}")
+                            result = place_or_simulate_buy(client, cfg, price)
+                            order_id = result.get("orderId", "")
+                            status = result.get("status", "")
+                            executed_qty = float(result.get("executedQty", 0) or (cfg.buy_amount_usdt / price))
+                            cum_quote = float(result.get("cummulativeQuoteQty", cfg.buy_amount_usdt) or cfg.buy_amount_usdt)
+                            log(f"Order result: id={order_id} status={status} executedQty={executed_qty} quote={cum_quote}")
+                            state = record_buy(state, symbol=cfg.symbol, amount_usdt=cum_quote, price=price, qty=executed_qty, stop_loss_pct=cfg.stop_loss_pct, take_profit_pct=cfg.take_profit_pct, trailing_stop_pct=cfg.trailing_stop_pct)
+                            save_state(state)
+                            journal({"timestamp_utc": _now(), "mode": "DRY_RUN" if cfg.dry_run else "LIVE", "symbol": cfg.symbol, "price": price, "action": "BUY", "quote_amount_usdt": f"{cum_quote:.2f}", "quantity_base": f"{executed_qty:.8f}", "order_id": order_id, "status": status, "reason": strat_reason})
+                            consecutive_errors = 0
 
         except BinanceAPIError as e:
             consecutive_errors += 1
@@ -352,7 +428,6 @@ def main() -> int:
             if not running:
                 break
             time.sleep(1)
-
     log("Bot stopped.")
     return 0
 

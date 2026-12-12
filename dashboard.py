@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from config import load_config
-from risk import load_state
+from risk import load_state, save_state
 
 JOURNAL_FILE = "trade_journal.csv"
 
@@ -98,6 +98,8 @@ def safe_config():
         "use_confirmation": cfg.use_confirmation,
         "interval_seconds": cfg.interval_seconds,
         "base_url": cfg.base_url,
+        "approval_mode": getattr(cfg, "approval_mode", True),
+        "proposal_expires_minutes": getattr(cfg, "proposal_expires_minutes", 30),
     }
 
 
@@ -148,6 +150,7 @@ def get_status(include_live=False):
         },
         "summary": summary,
         "recent_trades": recent,
+        "pending_proposal": state.get("pending_proposal"),
     }
     if include_live:
         payload["live"] = get_live_snapshot()
@@ -382,12 +385,45 @@ def _read_frontend_index():
     return HTML
 
 
+def _update_proposal(action: str, proposal_id: str = ""):
+    state = load_state()
+    p = state.get("pending_proposal")
+    if not p or not isinstance(p, dict):
+        return {"ok": False, "error": "No pending proposal"}
+    if proposal_id and p.get("id") != proposal_id:
+        return {"ok": False, "error": "Proposal ID mismatch"}
+    status = p.get("status")
+    if status != "PENDING":
+        return {"ok": False, "error": f"Proposal is not pending (status={status})"}
+    # expiry check
+    try:
+        exp = datetime.strptime(p.get("expires_at_utc",""), "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) >= exp:
+            p["status"] = "EXPIRED"
+            state["pending_proposal"] = p
+            save_state(state)
+            return {"ok": False, "error": "Proposal expired"}
+    except Exception:
+        pass
+    if action == "approve":
+        p["status"] = "APPROVED"
+        p["approved_at_utc"] = _now()
+    elif action == "reject":
+        p["status"] = "REJECTED"
+        p["rejected_at_utc"] = _now()
+    else:
+        return {"ok": False, "error": "Unknown action"}
+    state["pending_proposal"] = p
+    save_state(state)
+    return {"ok": True, "proposal": p}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _cors(self):
         # Allow Vercel/frontend origin to call VPS backend API.
         origin = os.getenv("CORS_ALLOW_ORIGIN", "*")
         self.send_header("Access-Control-Allow-Origin", origin)
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def _send(self, status, body, content_type="application/json; charset=utf-8"):
@@ -397,6 +433,16 @@ class Handler(BaseHTTPRequestHandler):
         self._cors()
         self.end_headers()
         self.wfile.write(body)
+
+    def _read_json_body(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except Exception:
+            length = 0
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -417,6 +463,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(payload).encode("utf-8"))
             except Exception as e:
                 return self._send(500, json.dumps({"ok": False, "error": str(e)}).encode("utf-8"))
+        return self._send(404, b'{"ok":false,"error":"not found"}')
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            body = self._read_json_body()
+        except Exception:
+            body = {}
+        if path == "/api/proposal/approve":
+            result = _update_proposal("approve", proposal_id=str(body.get("id","")))
+            return self._send(200 if result.get("ok") else 400, json.dumps(result).encode("utf-8"))
+        if path == "/api/proposal/reject":
+            result = _update_proposal("reject", proposal_id=str(body.get("id","")))
+            return self._send(200 if result.get("ok") else 400, json.dumps(result).encode("utf-8"))
         return self._send(404, b'{"ok":false,"error":"not found"}')
 
     def log_message(self, format, *args):

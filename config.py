@@ -66,6 +66,9 @@ class Config:
     # Backtest / realism
     fee_pct: float
     slippage_pct: float
+    # Approval mode
+    approval_mode: bool
+    proposal_expires_minutes: int
 
     @property
     def base_url(self) -> str:
@@ -99,6 +102,8 @@ def load_config() -> Config:
         trailing_stop_pct=_env_float("TRAILING_STOP_PCT", 0.0),
         fee_pct=_env_float("FEE_PCT", 0.1),
         slippage_pct=_env_float("SLIPPAGE_PCT", 0.05),
+        approval_mode=_env_bool("APPROVAL_MODE", True),
+        proposal_expires_minutes=_env_int("PROPOSAL_EXPIRES_MINUTES", 30),
     )
 
 
