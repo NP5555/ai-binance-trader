@@ -152,6 +152,37 @@
     @keyframes scan{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
     .fade-in{animation:fadeIn .45s ease}
     @keyframes fadeIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+
+    /* toast */
+    .toast-wrap{position:fixed;top:18px;right:18px;display:flex;flex-direction:column;gap:10px;z-index:9999;pointer-events:none;width:min(420px, calc(100vw - 36px))}
+    .toast{
+      pointer-events:auto; display:flex; gap:12px; align-items:flex-start;
+      padding:14px 14px 14px 12px; border-radius:14px; border:1px solid var(--border);
+      background:rgba(18,26,38,.88); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      box-shadow:0 18px 40px rgba(0,0,0,.35); transform:translateY(-10px) scale(.96); opacity:0;
+      animation:toastIn .28s cubic-bezier(.2,.9,.2,1) forwards; overflow:hidden; position:relative;
+    }
+    .toast::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--gold)}
+    .toast.success::before{background:var(--green)} .toast.error::before{background:var(--red)} .toast.info::before{background:var(--blue)}
+    .toast-icon{
+      width:30px;height:30px;border-radius:9px;display:grid;place-items:center;flex:0 0 30px;
+      background:rgba(240,185,11,.12); color:var(--gold); border:1px solid rgba(240,185,11,.18);
+    }
+    .toast.success .toast-icon{background:rgba(43,217,124,.12);color:var(--green);border-color:rgba(43,217,124,.2)}
+    .toast.error .toast-icon{background:rgba(255,107,107,.12);color:var(--red);border-color:rgba(255,107,107,.2)}
+    .toast.info .toast-icon{background:rgba(93,169,255,.12);color:var(--blue);border-color:rgba(93,169,255,.2)}
+    .toast-body{flex:1;min-width:0}
+    .toast-title{font-size:13px;font-weight:700;margin:0 0 3px 0;letter-spacing:-.01em}
+    .toast-msg{font-size:12px;color:#c9d7e8;line-height:1.55;word-break:break-word}
+    .toast-close{background:transparent;border:none;color:#8ea2b9;cursor:pointer;padding:4px;margin:-4px -2px 0 0;border-radius:8px}
+    .toast-close:hover{color:var(--text);background:rgba(255,255,255,.05)}
+    .toast-bar{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,.06)}
+    .toast-bar > span{display:block;height:100%;width:100%;background:var(--gold);transform-origin:left;animation:toastBar linear forwards}
+    .toast.success .toast-bar > span{background:var(--green)} .toast.error .toast-bar > span{background:var(--red)} .toast.info .toast-bar > span{background:var(--blue)}
+    .toast.out{animation:toastOut .22s ease-in forwards}
+    @keyframes toastIn{from{transform:translateY(-10px) scale(.96);opacity:0}to{transform:translateY(0) scale(1);opacity:1}}
+    @keyframes toastOut{from{transform:translateY(0) scale(1);opacity:1}to{transform:translateY(-10px) scale(.96);opacity:0}}
+    @keyframes toastBar{from{transform:scaleX(1)}to{transform:scaleX(0)}}
     .num-pop{display:inline-block;animation:pop .35s ease}
     @keyframes pop{0%{transform:translateY(4px);opacity:.5}100%{transform:translateY(0);opacity:1}}
 
@@ -168,6 +199,7 @@
   <div class="bg-orb orb-b"></div>
   <div class="bg-orb orb-c"></div>
   <div class="grid-bg"></div>
+  <div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="true"></div>
 
   <div class="wrap" id="app">
     <div class="topbar">
@@ -310,6 +342,28 @@
   </div>
 <script>
 const $ = (id) => document.getElementById(id);
+
+function toast({type='info', title='Notice', message='', duration=4200}={}){
+  const wrap = $('toastWrap');
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  const icons = {
+    success: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M20 7L9 18l-5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    error: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 8v5m0 3h.01M10.3 4.5l-7.4 12.8A2 2 0 004.6 20h14.8a2 2 0 001.7-2.7l-7.4-12.8a2 2 0 00-3.4 0Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    info: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 16v-5m0-3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>'
+  };
+  el.innerHTML = `
+    <div class="toast-icon">${icons[type] || icons.info}</div>
+    <div class="toast-body">
+      <div class="toast-title">${esc(title)}</div>
+      ${message ? `<div class="toast-msg">${esc(message)}</div>` : ''}
+    </div>
+    <button class="toast-close" aria-label="Close" onclick="this.closest('.toast').classList.add('out');setTimeout(()=>this.closest('.toast')?.remove(),220)">✕</button>
+    <div class="toast-bar"><span style="animation-duration:${duration}ms"></span></div>
+  `;
+  wrap.appendChild(el);
+  setTimeout(()=>{ if(!el.isConnected) return; el.classList.add('out'); setTimeout(()=>el.remove(),220); }, duration);
+}
 function fmt(n,d=4){ if(n===null||n===undefined||n==='') return '—'; const x=Number(n); return Number.isFinite(x)?x.toFixed(d):String(n); }
 function esc(s){ return String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
 function setText(id, value){ const el=$(id); if(!el) return; const next=String(value); if(el.textContent!==next){ el.textContent=next; el.classList.remove('num-pop'); void el.offsetWidth; el.classList.add('num-pop'); } }
@@ -347,9 +401,10 @@ async function togglePause(){
   try{
     const res = await fetch('/api/bot/' + (botPaused ? 'resume' : 'pause'), {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
     const data = await res.json();
-    if(!data.ok) alert(data.error || 'Failed');
+    if(!data.ok) toast({type:'error', title:'Action failed', message:data.error || 'Failed'});
+    else toast({type:'success', title: botPaused ? 'Bot resumed' : 'Bot paused', message: botPaused ? 'Scanning cycles will continue.' : 'Bot will skip new scan cycles until resumed.'});
     await loadStatus(false);
-  } catch(e){ alert(e.message); }
+  } catch(e){ toast({type:'error', title:'Connection error', message:e.message}); }
   finally { btn.disabled = false; }
 }
 
@@ -359,9 +414,10 @@ async function createProposal(){
   try{
     const res = await fetch('/api/proposal/create', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
     const data = await res.json();
-    if(!data.ok){ alert(data.error || 'No proposal created'); }
+    if(!data.ok){ toast({type:'error', title:'No proposal created', message:data.error || 'No proposal created'}); }
+    else { toast({type:'success', title:'Proposal created', message:(data.proposal?.side||'Trade') + ' proposal is waiting for your approval.'}); }
     await loadStatus(true);
-  } catch(e){ alert(e.message); }
+  } catch(e){ toast({type:'error', title:'Connection error', message:e.message}); }
   finally { btn.disabled = false; btn.textContent = 'Propose Now'; }
 }
 
@@ -422,11 +478,12 @@ async function proposalAction(action){
       body: JSON.stringify({id: currentProposalId})
     });
     const data = await res.json();
-    if(!data.ok){ $('proposalMsg').textContent = 'Error: ' + (data.error || 'Unknown error'); }
-    else { $('proposalMsg').textContent = action==='approve' ? 'Approved. Bot will execute on next cycle.' : 'Rejected.'; }
+    if(!data.ok){ $('proposalMsg').textContent = 'Error: ' + (data.error || 'Unknown error'); toast({type:'error', title:'Action failed', message:data.error || 'Unknown error'}); }
+    else { $('proposalMsg').textContent = action==='approve' ? 'Approved. Bot will execute on next cycle.' : 'Rejected.'; toast({type:'success', title: action==='approve' ? 'Proposal approved' : 'Proposal rejected', message: action==='approve' ? 'Bot will execute on the next cycle (risk re-checked).' : 'No trade will be executed for this proposal.'}); }
     await loadStatus(false);
   } catch(e){
     $('proposalMsg').textContent = 'Error: ' + e.message;
+    toast({type:'error', title:'Connection error', message:e.message});
   } finally {
     approveBtn.disabled = false; rejectBtn.disabled = false;
   }
