@@ -1,0 +1,4 @@
+# No required third-party packages for the base bot (uses Python stdlib + urllib).
+# Optional (recommended for better HTTP ergonomics):
+requests>=2.31.0
+python-dotenv>=1.0.1
