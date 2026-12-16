@@ -52,6 +52,18 @@ The dashboard gives you a clean real-time control center:
   <img src="docs/screenshots/dashboard-full.png" alt="Dashboard full view" width="100%" />
 </p>
 
+### 🔑 Password Gate
+
+The dashboard opens on a RawBlock "LOCKED" screen and unlocks for the current browser tab session (closing the tab locks it again).
+
+<p align="center">
+  <img src="docs/screenshots/dashboard-lock.png" alt="Dashboard password gate" width="100%" />
+</p>
+
+- Only a SHA-256 hash is stored in the frontend (`GATE_PASSWORD_SHA256` in `frontend/index.html`) — the plaintext password is not in the repo.
+- To change the password, replace that constant with the SHA-256 hash of your new password.
+- **Limitation:** this is a **client-side UI gate only**. It hides the dashboard UI, but the backend `/api/*` endpoints are not protected by it. Real security needs HTTPS plus server-side authentication.
+
 ---
 
 ## 🧠 Core Features
