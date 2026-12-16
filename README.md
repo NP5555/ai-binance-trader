@@ -43,8 +43,9 @@ The dashboard gives you a clean real-time control center:
 - ✅ **Approve / Reject** trade proposals
 - ⏸️ **Pause / Resume** bot
 - 📊 **PnL, win rate, position, journal** at a glance
-- 🔔 **Stunning toast notifications** for actions/errors
+- 🔔 **Toast notifications** for actions/errors
 - 🔒 **No API secrets shown**
+- ⬛ **RawBlock / Black theme** — brutalist black-on-white, square corners, 1px/3px/5px borders (see [`.design/`](./.design/))
 
 <p align="center">
   <img src="docs/screenshots/dashboard-full.png" alt="Dashboard full view" width="100%" />
@@ -230,6 +231,7 @@ ai-binance-trader/
 ├── docs/
 │   ├── trading_playbook.md
 │   └── screenshots/
+├── .design/                # RawBlock theme source (DESIGN.md + black variant notes)
 ├── skills/                 # Trading skill references
 └── DEPLOY.md
 ```
