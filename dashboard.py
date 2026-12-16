@@ -928,15 +928,136 @@ HTML = r"""<!doctype html>
       .actions .btn{flex:1 1 auto}
       .statusbar{font-size:11px}
     }
+    /* ---------- Password gate (client-side only) ---------- */
+    [hidden]{display:none !important}
+    .gate{
+      min-height:100vh;
+      display:grid;
+      place-items:center;
+      padding:40px 24px;
+      background:var(--ink);
+    }
+    .gate-card{
+      width:min(540px,100%);
+      background:var(--ink);
+      color:var(--paper);
+      border:5px solid var(--paper);
+      padding:32px 28px 26px;
+    }
+    .gate-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:22px}
+    .gate-head .eyebrow{margin-bottom:8px}
+    .gate h1{
+      font-family:var(--font-display);
+      font-weight:400;
+      font-size:clamp(40px,8vw,54px);
+      line-height:.98;
+      letter-spacing:-0.01em;
+      text-transform:uppercase;
+    }
+    .gate-copy{
+      margin:0 0 20px;
+      color:#E6E6E6;
+      font-size:14px;
+      line-height:1.55;
+    }
+    .gate-form{
+      display:flex;
+      flex-direction:column;
+      gap:10px;
+      border-top:3px solid var(--paper);
+      padding-top:20px;
+    }
+    .gate-label{
+      font-family:var(--font-display);
+      font-size:14px;
+      font-weight:400;
+      line-height:1.3;
+      letter-spacing:.02em;
+      text-transform:uppercase;
+    }
+    .gate-input{
+      width:100%;
+      background:var(--ink);
+      color:var(--paper);
+      border:3px solid var(--paper);
+      border-radius:0;
+      padding:11px 13px;
+      font-family:var(--font-mono);
+      font-size:16px;
+      line-height:1.4;
+      outline:none;
+      appearance:none;
+    }
+    .gate-input::placeholder{color:var(--muted-2);font-family:var(--font-mono);font-size:13px}
+    .gate-input:focus{border-width:5px;padding:9px 11px;outline:none}
+    .gate-error{
+      min-height:18px;
+      font-family:var(--font-mono);
+      font-size:12px;
+      font-weight:700;
+      line-height:1.5;
+      letter-spacing:.04em;
+      text-transform:uppercase;
+      color:var(--red);
+    }
+    .gate-submit{width:100%;padding:13px 18px}
+    .gate-submit:active{padding:11px 16px}
+    .gate-hint{font-size:12px;line-height:1.5;color:var(--muted)}
+    .gate-meta{
+      display:flex;
+      justify-content:space-between;
+      gap:8px 16px;
+      flex-wrap:wrap;
+      margin-top:18px;
+      padding-top:14px;
+      border-top:1px solid var(--paper);
+      font-family:var(--font-mono);
+      font-size:10px;
+      line-height:1.4;
+      letter-spacing:.08em;
+      text-transform:uppercase;
+      color:var(--muted);
+    }
+    @media (max-width:520px){
+      .gate{padding:20px 14px}
+      .gate-card{padding:22px 18px 20px}
+      .gate-head{gap:12px}
+      .gate-head .monogram{width:44px;height:44px;font-size:17px}
+    }
+
     @media (prefers-reduced-motion: reduce){
       *,*::before,*::after{animation:none !important;transition:none !important;scroll-behavior:auto !important}
     }
   </style>
 </head>
 <body>
+  <main class="gate" id="gate" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+    <div class="gate-card" id="gateCard">
+      <div class="gate-head">
+        <div class="monogram" aria-hidden="true">AB</div>
+        <div>
+          <div class="eyebrow">AI / Spot Trading / Dashboard</div>
+          <h1 id="gateTitle">Locked</h1>
+        </div>
+      </div>
+      <p class="gate-copy">This dashboard controls a live trading bot. Enter the access password to continue.</p>
+      <form class="gate-form" id="gateForm" autocomplete="off">
+        <label class="gate-label" for="gatePassword">Password</label>
+        <input class="gate-input" id="gatePassword" name="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="off" required aria-describedby="gateError" placeholder="Enter access password"/>
+        <div class="gate-error" id="gateError" role="alert" aria-live="assertive"></div>
+        <button type="submit" class="btn gate-submit">Unlock Dashboard</button>
+        <div class="gate-hint">Session-only access. The lock resets when this tab is closed.</div>
+      </form>
+      <div class="gate-meta">
+        <span>Spot only / No withdrawals</span>
+        <span>RawBlock / Black</span>
+      </div>
+    </div>
+  </main>
+
   <div class="toast-wrap" id="toastWrap" aria-live="polite" aria-atomic="true"></div>
 
-  <div class="wrap" id="app">
+  <div class="wrap" id="app" hidden>
     <header class="masthead">
       <div class="brand">
         <div class="monogram" aria-hidden="true">AB</div>
@@ -1122,6 +1243,79 @@ HTML = r"""<!doctype html>
 
 <script>
 const $ = (id) => document.getElementById(id);
+
+/* Client-side access gate. NOTE: this only hides the UI — the API itself is not
+   protected by this check. Real security needs backend auth + HTTPS.
+   Change the password by replacing the SHA-256 hash below. */
+const GATE_KEY = 'rawblock_gate_unlocked';
+const GATE_PASSWORD_SHA256 = '99fcdec7939802078c9109390bda5d4efba6fb906bd9160b07d41dc712eeff16';
+let dashboardStarted = false;
+
+async function sha256Hex(text){
+  if(!(window.crypto && window.crypto.subtle)){
+    throw new Error('Web Crypto unavailable — open this dashboard over HTTPS or localhost.');
+  }
+  const bytes = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function startDashboard(){
+  if(dashboardStarted) return;
+  dashboardStarted = true;
+  loadStatus(false);
+  setInterval(() => loadStatus(false), 15000);
+}
+
+function showDashboard(){
+  const gate = $('gate');
+  if(gate) gate.remove();
+  const app = $('app');
+  if(app) app.hidden = false;
+  startDashboard();
+}
+
+async function unlockDashboard(e){
+  if(e) e.preventDefault();
+  const input = $('gatePassword');
+  const err = $('gateError');
+  if(!input || !err) return;
+  const value = input.value;
+  if(!value){
+    err.textContent = 'Enter a password.';
+    input.focus();
+    return;
+  }
+  let digest = '';
+  try{
+    digest = await sha256Hex(value);
+  } catch(ex){
+    err.textContent = ex.message;
+    return;
+  }
+  if(digest === GATE_PASSWORD_SHA256){
+    err.textContent = '';
+    try { sessionStorage.setItem(GATE_KEY, '1'); } catch(_){ /* storage blocked */ }
+    showDashboard();
+  } else {
+    err.textContent = 'Access denied — wrong password.';
+    input.value = '';
+    input.focus();
+  }
+}
+
+(function initGate(){
+  let unlocked = false;
+  try { unlocked = sessionStorage.getItem(GATE_KEY) === '1'; } catch(_){ /* storage blocked */ }
+  if(unlocked){
+    showDashboard();
+    return;
+  }
+  const form = $('gateForm');
+  if(form) form.addEventListener('submit', unlockDashboard);
+  const input = $('gatePassword');
+  if(input) setTimeout(() => input.focus(), 60);
+})();
 
 function esc(s){
   return String(s ?? '')
@@ -1447,8 +1641,7 @@ async function loadStatus(withScan = false){
   }
 }
 
-loadStatus(false);
-setInterval(() => loadStatus(false), 15000);
+// Dashboard start is handled by initGate() / showDashboard() after unlock.
 </script>
 </body>
 </html>

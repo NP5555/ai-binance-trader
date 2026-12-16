@@ -46,6 +46,7 @@ The dashboard gives you a clean real-time control center:
 - 🔔 **Toast notifications** for actions/errors
 - 🔒 **No API secrets shown**
 - ⬛ **RawBlock / Black theme** — brutalist black-on-white, square corners, 1px/3px/5px borders (see [`.design/`](./.design/))
+- 🔑 **Password gate** on the dashboard UI (client-side only — API endpoints are not protected by it)
 
 <p align="center">
   <img src="docs/screenshots/dashboard-full.png" alt="Dashboard full view" width="100%" />
